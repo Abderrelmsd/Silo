@@ -12,7 +12,29 @@ namespace Silo;
 
 internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IVirusScanner scanner, IEncryptionService encryption, IKeyStore keys,
     ITenantContext tenant, IOptions<SiloOptions> options, TimeProvider time, ILogger<SiloService> logger) : ISilo
-{
+{    /// <summary>
+    /// A tenant context with a transaction already begun: Bedrock's transaction scope sets the tenant per transaction and refuses
+    /// commands outside one (non-relational providers, as in tests, have none).
+    /// </summary>
+    private async Task<Data.SiloDb> OpenAsync(CancellationToken ct)
+    {
+        var db = dbf.CreateTenant();
+        if (db.Database.IsRelational()) await db.Database.BeginTransactionAsync(ct);
+        return db;
+    }
+
+    /// <summary>Saves, commits, and begins the next transaction for whatever the operation reads or writes after.</summary>
+    private static async Task SaveAsync(Data.SiloDb db, CancellationToken ct)
+    {
+        await db.SaveChangesAsync(ct);
+        if (db.Database.CurrentTransaction is { } transaction)
+        {
+            await transaction.CommitAsync(ct);
+            await db.Database.BeginTransactionAsync(ct);
+        }
+    }
+
+
     private readonly SiloOptions _o = options.Value;
 
     private sealed class Spool(FileStream stream, long length, string sha256) : IAsyncDisposable
@@ -113,7 +135,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task<SiloObject> CompleteDirectUploadAsync(Guid objectId, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId && o.Status == SiloObjectStatus.PendingDirectUpload, ct) ?? throw new ObjectNotFoundException(objectId);
         var key = KeyFor(tenantId, objectId);
 
@@ -121,7 +143,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
         if (length > _o.MaxObjectBytes)
         {
             db.Objects.Remove(row);
-            await db.SaveChangesAsync(ct);
+            await SaveAsync(db, ct);
             await SafeDelete(key);
             throw new ObjectTooLargeException(_o.MaxObjectBytes);
         }
@@ -130,21 +152,21 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
         row.Sha256 = Convert.ToHexStringLower(await SHA256.HashDataAsync(blob, ct));
         row.Length = length;
         row.Status = SiloObjectStatus.Clean;
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, ct);
         return await Map(db, row, ct);
     }
 
     public async Task<int> ExpirePendingDirectUploadsAsync(DateTimeOffset olderThan, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var rows = await db.Objects.Where(o => o.Status == SiloObjectStatus.PendingDirectUpload && o.CreatedAt < olderThan).ToListAsync(ct);
         foreach (var r in rows)
         {
             db.Owners.RemoveRange(await db.Owners.Where(x => x.ObjectId == r.Id).ToListAsync(ct));
             db.Objects.Remove(r);
         }
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, ct);
         foreach (var r in rows) await SafeDelete(KeyFor(tenantId, r.Id));
         return rows.Count;
     }
@@ -154,7 +176,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task<SiloObject?> GetAsync(Guid objectId, CancellationToken ct = default)
     {
         SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId, ct);
         return row is null ? null : await Map(db, row, ct);
     }
@@ -162,7 +184,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task<SiloReadResult?> OpenReadAsync(Guid objectId, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId && o.Status == SiloObjectStatus.Clean, ct);
         if (row is null) return null;
 
@@ -174,7 +196,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task<Uri?> CreateDownloadUrlAsync(Guid objectId, TimeSpan lifetime, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId && o.Status == SiloObjectStatus.Clean, ct);
         return row is null || row.Encrypted ? null : await provider.CreateDownloadUrlAsync(KeyFor(tenantId, objectId), lifetime, ct);
     }
@@ -185,20 +207,20 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     {
         var tenantId = SafeTenant();
         if (string.IsNullOrWhiteSpace(ownerType) || string.IsNullOrWhiteSpace(ownerId)) throw new ArgumentException("Owner type and id are required.");
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         if (!await db.Objects.AnyAsync(o => o.Id == objectId, ct)) throw new ObjectNotFoundException(objectId);
 
         var row = await db.Owners.SingleOrDefaultAsync(o => o.ObjectId == objectId && o.OwnerType == ownerType && o.OwnerId == ownerId, ct);
         if (row is null) db.Owners.Add(row = new SiloOwnerRow { ObjectId = objectId, OwnerType = ownerType, OwnerId = ownerId, TenantId = tenantId });
         row.Claimed = true;
         row.ClaimedAt ??= time.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, ct);
     }
 
     public async Task<IReadOnlyList<SiloObject>> FindByOwnerAsync(string ownerType, string ownerId, CancellationToken ct = default)
     {
         SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var ids = await db.Owners.Where(o => o.OwnerType == ownerType && o.OwnerId == ownerId).Select(o => o.ObjectId).ToListAsync(ct);
         var rows = await db.Objects.Where(o => ids.Contains(o.Id)).OrderBy(o => o.CreatedAt).ToListAsync(ct);
         return await MapMany(db, rows, ct);
@@ -207,7 +229,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task<IReadOnlyList<SiloObject>> ListUnclaimedAsync(DateTimeOffset olderThan, int take = 100, CancellationToken ct = default)
     {
         SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var claimed = await db.Owners.Where(o => o.Claimed).Select(o => o.ObjectId).Distinct().ToListAsync(ct);
         var rows = await db.Objects.Where(o => o.Status == SiloObjectStatus.Clean && o.CreatedAt < olderThan && !claimed.Contains(o.Id))
             .OrderBy(o => o.CreatedAt).Take(Math.Clamp(take, 1, 1000)).ToListAsync(ct);
@@ -219,7 +241,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task<ScanResult> RescanAsync(Guid objectId, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId, ct) ?? throw new ObjectNotFoundException(objectId);
         await using var plain = await OpenPlain(tenantId, row, ct);
         await using var spool = await SpoolAsync(plain, ct);
@@ -232,14 +254,14 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
             logger.LogWarning("Object {Id} quarantined by rescan: {Signature}", objectId, inf.Signature);
         }
         else { row.ScanSource = "rescan:" + scanner.Name; row.ScannedAt = time.GetUtcNow(); }
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, ct);
         return result;
     }
 
     public async Task<bool> VerifyIntegrityAsync(Guid objectId, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId, ct) ?? throw new ObjectNotFoundException(objectId);
         try
         {
@@ -252,11 +274,11 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     public async Task PurgeAsync(Guid objectId, CancellationToken ct = default)
     {
         var tenantId = SafeTenant();
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = await db.Objects.SingleOrDefaultAsync(o => o.Id == objectId, ct) ?? throw new ObjectNotFoundException(objectId);
         db.Owners.RemoveRange(await db.Owners.Where(o => o.ObjectId == objectId).ToListAsync(ct));
         db.Objects.Remove(row);
-        await db.SaveChangesAsync(ct); // metadata first: a leaked blob is harmless, a dangling reference is not
+        await SaveAsync(db, ct); // metadata first: a leaked blob is harmless, a dangling reference is not
         await SafeDelete(KeyFor(tenantId, objectId));
     }
 
@@ -271,7 +293,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
     private async Task<SiloObject> Insert(Guid id, string tenantId, string fileName, string? contentType, long length, string sha256, SiloObjectStatus status,
         string scanSource, DateTimeOffset? scannedAt, bool encrypted, Guid? supersedes, string? createdBy, IReadOnlyList<OwnerRef>? tags, CancellationToken ct)
     {
-        await using var db = dbf.CreateTenant();
+        await using var db = await OpenAsync(ct);
         var row = new SiloObjectRow
         {
             Id = id, TenantId = tenantId, FileName = fileName, ContentType = SanitizeContentType(contentType), Length = length, Sha256 = sha256, Status = status,
@@ -280,7 +302,7 @@ internal sealed class SiloService(ISiloDbFactory dbf, IBlobProvider provider, IV
         db.Objects.Add(row);
         foreach (var t in (tags ?? []).DistinctBy(t => (t.Type, t.Id)))
             db.Owners.Add(new SiloOwnerRow { ObjectId = id, OwnerType = t.Type, OwnerId = t.Id, TenantId = tenantId }); // passive: unclaimed until ClaimAsync
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, ct);
         return await Map(db, row, ct);
     }
 
