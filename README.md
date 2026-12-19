@@ -7,7 +7,7 @@ Use it for uploads such as invoices, attachments and images, when you want every
 ## Install
 
 ```bash
-dotnet add package abderrelmsd.Silo
+dotnet add package Abderrelmsd.Silo
 ```
 
 ## Quick start

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <RepositoryUrl>https://github.com/Abderrelmsd/Silo</RepositoryUrl>
     <PackageProjectUrl>https://github.com/Abderrelmsd/Silo</PackageProjectUrl>
-    <PackageId>abderrelmsd.Silo</PackageId>
+    <PackageId>Abderrelmsd.Silo</PackageId>
     <Description>Provider-agnostic, tenant-scoped immutable blob storage (S3, Azure Blob, local filesystem, remote server) with built-in virus scanning and passive ownership.</Description>
     <PackageTags>dotnet;csharp;blob-storage;s3;azure-blob;file-storage;multi-tenant</PackageTags>
     <RootNamespace>Silo</RootNamespace>
@@ -14,7 +14,7 @@
     <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="10.0.12" />
     <PackageReference Include="AWSSDK.S3" Version="4.0.103.4" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.29.2" />
-    <PackageReference Include="abderrelmsd.Cipher" Version="0.2.0" />
-    <PackageReference Include="abderrelmsd.Bedrock" Version="0.4.1" />
+    <PackageReference Include="Abderrelmsd.Cipher" Version="0.2.0" />
+    <PackageReference Include="Abderrelmsd.Bedrock" Version="0.4.1" />
   </ItemGroup>
 </Project>
