@@ -14,7 +14,7 @@
     <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="10.0.12" />
     <PackageReference Include="AWSSDK.S3" Version="4.0.103.4" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.29.2" />
-    <PackageReference Include="Abderrelmsd.Cipher" Version="0.2.0" />
-    <PackageReference Include="Abderrelmsd.Bedrock" Version="0.4.1" />
+    <PackageReference Include="Abderrelmsd.Cipher" Version="0.3.0" />
+    <PackageReference Include="Abderrelmsd.Bedrock" Version="0.5.0" />
   </ItemGroup>
 </Project>
