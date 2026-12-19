@@ -4,6 +4,7 @@
     <PackageProjectUrl>https://github.com/Abderrelmsd/Silo</PackageProjectUrl>
     <PackageId>Silo</PackageId>
     <Description>Provider-agnostic, tenant-scoped immutable blob storage (S3, Azure Blob, local filesystem, remote server) with built-in virus scanning and passive ownership.</Description>
+    <PackageTags>dotnet;csharp;blob-storage;s3;azure-blob;file-storage;multi-tenant</PackageTags>
     <RootNamespace>Silo</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
