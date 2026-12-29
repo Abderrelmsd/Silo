@@ -11,6 +11,7 @@ All notable changes to Silo are recorded here. The format follows [Keep a Change
 
 ### Added
 
+- `S3Options.DisablePayloadSigning`: uploads without the AWS SDK's streaming signature, for S3-compatible stores that reject it, such as Cloudflare R2. Off by default.
 - GitHub Actions workflow that restores, builds, tests and packs on every push and pull request.
 - `SECURITY.md` and this changelog.
 - Package license (MIT) and tags in the NuGet package metadata.
