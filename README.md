@@ -28,6 +28,21 @@ var v2 = await silo.ReplaceAsync(obj.Id, request, newStream);   // a new object 
 
 S3, Azure Blob Storage, the local file system, a remote HTTP server, plus an in-memory provider for tests. Providers only ever see opaque keys of the form `{tenant}/{objectId}`. File names and metadata live in Postgres through Bedrock (`silo_objects` and `silo_object_owners`, RLS-protected). Tenant ids must be `[A-Za-z0-9_-]` so they are safe inside storage keys.
 
+### S3-compatible stores
+
+Set the endpoint on your `AmazonS3Client`. Some stores, such as Cloudflare R2, reject the streaming signature the AWS SDK uses for uploads; turn it off for them. The endpoint must be HTTPS.
+
+```csharp
+var s3 = new AmazonS3Client(credentials, new AmazonS3Config
+{
+    ServiceURL = "https://<account>.r2.cloudflarestorage.com",
+    AuthenticationRegion = "auto",
+    RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
+    ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
+});
+services.AddSiloS3(s3, o => { o.Bucket = "files"; o.DisablePayloadSigning = true; });
+```
+
 ## Immutability
 
 Objects cannot be overwritten. Providers create-only (S3 and Azure conditional create, `FileMode.CreateNew`, or `If-None-Match: *`). A "replace" writes a new object that points back with `SupersedesId`. `PurgeAsync` exists only for erasure and retention; it deletes the metadata first and then the blob.
@@ -67,11 +82,11 @@ Section `Silo`.
 | `RejectWhenScannerFails` | `true` | Fail closed if the scanner is unavailable |
 | `AdditionalSignatures` | empty | Extra ASCII/hex signatures for the built-in scanner |
 
-The remote-server provider adds `BaseAddress` and `BearerToken`.
+The S3 provider adds `Bucket`, `Prefix` and `DisablePayloadSigning` (default `false`). The remote-server provider adds `BaseAddress` and `BearerToken`.
 
 ## Verification status
 
-The in-memory, local-file and stubbed remote providers are exercised by tests. The S3 and Azure providers are compile-verified only, since there was no cloud access when they were built. Metadata uses the same EF model that was tested on the InMemory provider.
+The in-memory, local-file and stubbed remote providers are exercised by tests. The S3 provider's upload requests are tested against a stubbed endpoint, not a real store. The Azure provider is compile-verified only, since there was no cloud access when it was built. Metadata uses the same EF model that was tested on the InMemory provider.
 
 ## Depends on
 
